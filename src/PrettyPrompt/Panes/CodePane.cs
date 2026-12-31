@@ -53,6 +53,9 @@ internal class CodePane : IKeyPressHandler
         }
     }
 
+    internal bool PromptOnSeparateLine { get; private set; }
+    internal int CodeAreaStartColumn { get; private set; }
+
     public int CodeAreaWidth
     {
         get => codeAreaWidth;
@@ -117,6 +120,7 @@ internal class CodePane : IKeyPressHandler
         this.promptCallbacks = promptCallbacks;
         this.clipboard = clipboard;
 
+        CodeAreaStartColumn = configuration.Prompt.GetUnicodeWidth();
         TopCoordinate = console.CursorTop;
         MeasureConsole();
 
@@ -127,12 +131,6 @@ internal class CodePane : IKeyPressHandler
         TabSpaces = new string(' ', configuration.TabSize);
 
         WordWrap();
-
-        void WordWrap()
-        {
-            wordWrappedText = Document.WrapEditableCharacters(CodeAreaWidth);
-            lastWordWrapWidth = CodeAreaWidth;
-        }
 
         // On a caret-only move (arrow keys, Home/End, etc.) the text is unchanged, so we skip the O(n) re-wrap
         // and recompute just the 2-D cursor from the existing wrapped lines (see PERFORMANCE_PLAN.md Tier B1).
@@ -155,6 +153,12 @@ internal class CodePane : IKeyPressHandler
 #endif
             wordWrappedText.Cursor = recomputed;
         }
+    }
+
+    private void WordWrap()
+    {
+        wordWrappedText = Document.WrapEditableCharacters(CodeAreaWidth);
+        lastWordWrapWidth = CodeAreaWidth;
     }
 
     internal void Bind(CompletionPane completionPane, OverloadPane overloadPane)
@@ -490,6 +494,18 @@ internal class CodePane : IKeyPressHandler
         }
     }
 
+    internal void StartBelowPrompt()
+    {
+        if (CodeAreaWidth != lastWordWrapWidth)
+        {
+            WordWrap();
+        }
+
+        // Read the actual row once: the prompt may have wrapped or scrolled the terminal.
+        TopCoordinate = Math.Max(0, console.CursorTop - console.WindowTop);
+        CodeAreaHeight = Math.Max(0, console.WindowHeight - TopCoordinate);
+    }
+
     internal void MeasureConsole()
     {
         // Re-derive TopCoordinate from the live cursor only on Windows (CursorTop is a cheap local API there); see PR #231 for why it's needed.
@@ -499,7 +515,15 @@ internal class CodePane : IKeyPressHandler
         {
             TopCoordinate = Math.Max(0, console.CursorTop - console.WindowTop - Cursor.Row);
         }
-        this.CodeAreaWidth = Math.Max(0, console.BufferWidth - configuration.Prompt.Length);
+        var width = console.BufferWidth;
+        // Leave room for a double-width grapheme. Once the prompt has its own line,
+        // keep it there for the rest of this read, even if the window grows again.
+        if (CodeAreaStartColumn > 0 && width - CodeAreaStartColumn < 2)
+        {
+            PromptOnSeparateLine = true;
+            CodeAreaStartColumn = 0;
+        }
+        this.CodeAreaWidth = Math.Max(0, width - CodeAreaStartColumn);
         this.CodeAreaHeight = Math.Max(0, console.WindowHeight - this.TopCoordinate);
         Debug.WriteLine($"CodeAreaHeight: {CodeAreaHeight} TopCoordinate: {TopCoordinate}");
     }
@@ -548,11 +572,10 @@ internal class CodePane : IKeyPressHandler
         int documentationWidth = completionPane.SelectedItemDocumentationWidth;
 
         int requiredWidth = Math.Max(completionPaneWidth + documentationWidth - 1, overloadPaneWidth); //-1 because completionPane shares 1 column with documentationBox
-        var codeAreaStartColumn = configuration.Prompt.Length;
         var cursor = Cursor;
         return new ConsoleCoordinate(
             row: Math.Min(cursor.Row, Math.Max(CodeAreaHeight - EmptySpaceAtBottomOfWindowHeight - 1, 0)) + 1,
-            column: requiredWidth > codeAreaWidth ? codeAreaStartColumn // not enough room to show to completion box. We'll position all the way to the left, and truncate the box.
+            column: requiredWidth > codeAreaWidth ? CodeAreaStartColumn // not enough room to show to completion box. We'll position all the way to the left, and truncate the box.
                 : cursor.Column + requiredWidth >= codeAreaWidth ? codeAreaWidth - requiredWidth // not enough room to show to completion box offset to the current cursor. We'll position it stuck to the right.
                 : cursor.Column // enough room, we'll show the completion box offset at the cursor location.
         );

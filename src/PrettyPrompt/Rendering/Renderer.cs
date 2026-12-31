@@ -27,6 +27,7 @@ internal class Renderer : IDisposable
 
     private Screen previouslyRenderedScreen = new(0, 0, ConsoleCoordinate.Zero);
     private bool wasTextSelectedDuringPreviousRender;
+    private bool promptRenderedInline;
 
     public Renderer(IConsole console, PromptConfiguration configuration)
     {
@@ -37,10 +38,21 @@ internal class Renderer : IDisposable
 
     public void RenderPrompt(CodePane codePane)
     {
+        promptRenderedInline = !codePane.PromptOnSeparateLine;
+        if (codePane.PromptOnSeparateLine)
+        {
+            console.Write(GetMoveCursorToColumn(1) + Reset);
+            console.WriteLine(configuration.Prompt);
+            codePane.StartBelowPrompt();
+        }
+
         // write some newlines to ensure we have enough room to render the completion pane.
         var newLinesCount = codePane.EmptySpaceAtBottomOfWindowHeight;
         console.Write(new string('\n', newLinesCount) + GetMoveCursorUp(newLinesCount) + GetMoveCursorToColumn(1) + Reset);
-        console.Write(configuration.Prompt);
+        if (promptRenderedInline)
+        {
+            console.Write(configuration.Prompt);
+        }
 
         // those newlines may have scrolled the buffer up (prompt started near the window bottom); let the code pane
         // correct TopCoordinate, since on non-Windows it can't re-derive it from the OS cursor.
@@ -56,6 +68,16 @@ internal class Renderer : IDisposable
         KeyPress key,
         bool forceRedraw = false)
     {
+        if (promptRenderedInline && codePane.PromptOnSeparateLine && key.ObjectPattern is not (Control, L))
+        {
+            // The window shrank. The old screen is now relative to a different input origin.
+            console.Write(GetMoveCursorUp(previouslyRenderedScreen.Cursor.Row) + GetMoveCursorToColumn(1) + ClearToEndOfScreen);
+            previouslyRenderedScreen.Dispose();
+            previouslyRenderedScreen = new Screen(0, 0, ConsoleCoordinate.Zero);
+            RenderPrompt(codePane);
+            forceRedraw = true;
+        }
+
         if (result is not null)
         {
             // reformat-on-submit leaves the on-screen line stale, so repaint it. https://github.com/waf/CSharpRepl/issues/356
@@ -122,7 +144,7 @@ internal class Renderer : IDisposable
             var ansiCoordinate = new ConsoleCoordinate
             (
                 row: 1 + codePane.TopCoordinate,
-                column: 1 + configuration.Prompt.Length
+                column: 1 + codePane.CodeAreaStartColumn
             );
 
             // draw screen areas to screen representation.
